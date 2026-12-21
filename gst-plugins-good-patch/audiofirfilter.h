@@ -67,6 +67,12 @@ struct _GstAudioFIRFilterClass {
 
 GType gst_audio_fir_filter_get_type (void);
 
+#ifndef GST_ELEMENT_REGISTER_DECLARE
+#define GST_ELEMENT_REGISTER_DECLARE(element) \
+gboolean gst_element_register_##element (GstPlugin * plugin);
+#endif
+GST_ELEMENT_REGISTER_DECLARE (audiofirfilter);
+
 G_END_DECLS
 
 #endif /* __GST_AUDIO_FIR_FILTER_H__ */

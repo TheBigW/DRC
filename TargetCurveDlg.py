@@ -62,6 +62,7 @@ class TargetCurveDlg():
         #build target curve list form number of channels in
         #the impRespFile
         self.removeAll()
+        self.impRespFile = impRespFile
         numChannels = DRCFileTool.getNumChannels(impRespFile)
 
         for currChannel in range(0, numChannels):
@@ -89,7 +90,6 @@ class TargetCurveDlg():
         return self.dlg.run()
 
     def on_editTargetCurve(self, widget):
-        #TODO take the selected channel
         editDlg = EQControl(self.getTargetCurveFileName(0),
-                            self.parent)
+                            self.parent, self.impRespFile, 0)
         editDlg.run()

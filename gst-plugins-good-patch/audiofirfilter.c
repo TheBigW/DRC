@@ -84,6 +84,15 @@ static guint gst_audio_fir_filter_signals[LAST_SIGNAL] = { 0, };
 #define gst_audio_fir_filter_parent_class parent_class
 G_DEFINE_TYPE (GstAudioFIRFilter, gst_audio_fir_filter,
     GST_TYPE_AUDIO_FX_BASE_FIR_FILTER);
+#ifndef GST_ELEMENT_REGISTER_DEFINE
+#define GST_ELEMENT_REGISTER_DEFINE(element, name, rank, type) \
+gboolean gst_element_register_##element (GstPlugin * plugin) \
+{ \
+  return gst_element_register (plugin, name, rank, type); \
+}
+#endif
+GST_ELEMENT_REGISTER_DEFINE (audiofirfilter, "audiofirfilter",
+    GST_RANK_NONE, GST_TYPE_AUDIO_FIR_FILTER);
 
 static void gst_audio_fir_filter_set_property (GObject * object, guint prop_id,
     const GValue * value, GParamSpec * pspec);
@@ -159,43 +168,88 @@ clean_kernels (GstAudioFIRFilter * self)
   self->kernel = NULL;
 }
 
-static void
+static gboolean
 gst_audio_fir_filter_update_multi_kernel (GstAudioFIRFilter * self, GValueArray * va)
-{	
+{
 	guint num_overall_filter_values = 0;
 	guint channel_filter_length = 0;
 	guint i = 0,j = 0;
 	gdouble *kernel = NULL;
-	GST_WARNING("try to set multi kernel");
+
+	if (va) {
+	   num_overall_filter_values = va->n_values;
+	} else if (self->kernel) {
+	   num_overall_filter_values = self->kernel->n_values;
+	} else {
+	   GST_WARNING_OBJECT (self, "cannot update multi kernel without a kernel");
+	   return FALSE;
+	}
+
+	if (self->num_filt_channels == 0 ||
+	    self->num_filt_channels > G_MAXUINT ||
+	    num_overall_filter_values == 0 ||
+	    num_overall_filter_values % self->num_filt_channels != 0) {
+	   GST_WARNING_OBJECT (self,
+	       "invalid multi kernel: %u values for %" G_GUINT64_FORMAT " channels",
+	       num_overall_filter_values, self->num_filt_channels);
+	   if (va)
+	     g_value_array_free (va);
+	   return FALSE;
+	}
+
+	channel_filter_length =
+	    num_overall_filter_values / self->num_filt_channels;
+	kernel = g_new (gdouble, num_overall_filter_values);
+
 	if (va) {
 	   clean_kernels(self);
 	   self->kernel = va;
-	   num_overall_filter_values = va->n_values;
-	   channel_filter_length = num_overall_filter_values / self->num_filt_channels;
-	   kernel = g_new (gdouble, num_overall_filter_values);
-	   for (i = 0; i < self->num_filt_channels; i++  ) {
-	     for(j = 0; j < channel_filter_length; j++){
-	         guint currFilterPos = (i*channel_filter_length) + j;
-			 GValue* v = g_value_array_get_nth (va, currFilterPos);
-			 kernel[currFilterPos] = g_value_get_double (v);
-			 //GST_WARNING( "setting %f in kernel; index = %i; channel = %i", kernel[currFilterPos], j, i );
-		  }		  
-		}		
-	}	
+	}
+
+	for (i = 0; i < self->num_filt_channels; i++  ) {
+	   for(j = 0; j < channel_filter_length; j++){
+	     guint currFilterPos = (i*channel_filter_length) + j;
+	     GValue* v = g_value_array_get_nth (self->kernel, currFilterPos);
+	     kernel[currFilterPos] = g_value_get_double (v);
+	   }
+	}
+
 	gst_audio_fx_base_fir_filter_set_multi_kernel (GST_AUDIO_FX_BASE_FIR_FILTER (self),
       kernel, channel_filter_length, self->latency, NULL, self->num_filt_channels);
+	return TRUE;
 }
 
-static void
+static gboolean
 gst_audio_fir_filter_update_kernel (GstAudioFIRFilter * self, GValueArray * va)
 {
-  if( self->num_filt_channels > 1 )
-  {
-    gst_audio_fir_filter_update_multi_kernel (self, va);
-    return;
+  if (self->num_filt_channels == 0 ||
+      self->num_filt_channels > G_MAXUINT) {
+    GST_WARNING_OBJECT (self,
+        "invalid number of filter channels: %" G_GUINT64_FORMAT,
+        self->num_filt_channels);
+    if (va)
+      g_value_array_free (va);
+    return FALSE;
   }
+
+  if( self->num_filt_channels > 1 )
+    return gst_audio_fir_filter_update_multi_kernel (self, va);
+
   gdouble *kernel;
   guint i;
+
+  if (!self->kernel && !va) {
+    GST_WARNING_OBJECT (self, "cannot update kernel without a kernel");
+    return FALSE;
+  }
+
+  if ((va && va->n_values == 0) ||
+      (!va && self->kernel && self->kernel->n_values == 0)) {
+    GST_WARNING_OBJECT (self, "cannot use an empty filter kernel");
+    if (va)
+      g_value_array_free (va);
+    return FALSE;
+  }
 
   if (va) {
     clean_kernels(self);
@@ -216,6 +270,7 @@ gst_audio_fir_filter_update_kernel (GstAudioFIRFilter * self, GValueArray * va)
 
   gst_audio_fx_base_fir_filter_set_kernel (base_self,
       kernel, self->kernel->n_values, self->latency, NULL);
+  return TRUE;
 }
 
 static void
@@ -281,16 +336,34 @@ gst_audio_fir_filter_set_property (GObject * object, guint prop_id,
       break;
     case PROP_LATENCY:
       g_mutex_lock (&self->lock);
+      guint64 old_latency = self->latency;
       self->latency = g_value_get_uint64 (value);
-      gst_audio_fir_filter_update_kernel (self, NULL);
+      if (!gst_audio_fir_filter_update_kernel (self, NULL))
+        self->latency = old_latency;
       g_mutex_unlock (&self->lock);
       break;
-    case PROP_NUM_FILT_CHAN:
+    case PROP_NUM_FILT_CHAN:{
 	  g_mutex_lock (&self->lock);
-	  self->num_filt_channels = g_value_get_uint64 (value);
-	  gst_audio_fir_filter_update_kernel (self, NULL);
+	  guint64 num_filt_channels = g_value_get_uint64 (value);
+	  gboolean valid_channel_count =
+	      num_filt_channels != 0 && num_filt_channels <= G_MAXUINT;
+	  if (!valid_channel_count) {
+	    GST_WARNING_OBJECT (self,
+	        "invalid number of filter channels: %" G_GUINT64_FORMAT,
+	        num_filt_channels);
+	  } else {
+	    guint64 old_num_filt_channels = self->num_filt_channels;
+	    self->num_filt_channels = num_filt_channels;
+	    gboolean kernel_length_matches =
+	        !self->kernel ||
+	        self->kernel->n_values % num_filt_channels == 0;
+	    if (kernel_length_matches &&
+	        !gst_audio_fir_filter_update_kernel (self, NULL))
+	      self->num_filt_channels = old_num_filt_channels;
+	  }
       g_mutex_unlock (&self->lock);
       break;
+    }
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;

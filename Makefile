@@ -7,6 +7,9 @@ all:
 clean:
 	- rm *.pyc
 
+test:
+	python3 -m unittest discover -s tests -v
+
 install:
 	install -d $(DESTDIR)$(SUBDIR)
 	install -d $(DESTDIR)$(DATADIR)

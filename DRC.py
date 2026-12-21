@@ -46,6 +46,8 @@ class DRCPlugin(GObject.Object, Peas.Activatable):
 
     def __init__(self):
         super(DRCPlugin, self).__init__()
+        self.filter_file_name = None
+        self.current_rate = None
 
     def set_kernel(self, filter_array):
         hasMultiKernel = True
@@ -64,10 +66,30 @@ class DRCPlugin(GObject.Object, Peas.Activatable):
         print("kernel set")
         return hasMultiKernel
 
+    def load_filter_for_rate(self, rate):
+        filter_file_name = self.filter_file_name
+        if filter_file_name is None:
+            filter_file_name = DRCConfig().filterFile
+        audioParams = DRCFileTool.LoadAudioFileStereoChannels(
+            filter_file_name, DRCConfig().numFilterChanels, 2, rate)
+        filter_array = audioParams.data
+        if len(filter_array) > 0:
+            return self.set_kernel(filter_array)
+        return False
+
+    def rate_changed(self, element, rate):
+        self.current_rate = rate
+        try:
+            self.load_filter_for_rate(rate)
+        except Exception as inst:
+            print(('error updating filter for rate', rate,
+                sys.exc_info()[0], type(inst), inst))
+
     def updateFilter(self, filterFileName=None):
         aCfg = DRCConfig()
         if filterFileName is None:
             filterFileName = aCfg.filterFile
+        self.filter_file_name = filterFileName
         if aCfg.FIRFilterMode == 1:
             #gstFIR
             self.set_filter()
@@ -78,13 +100,10 @@ class DRCPlugin(GObject.Object, Peas.Activatable):
                 #in case of a multichannel kernel with > 2 channels only
                 #the first 2 channels shall be used for gstreamer filtering
                 #as gstreamer FIR only supports at maximum 2 channels
-                audioParams = DRCFileTool.LoadAudioFileStereoChannels(
-                    filterFileName, aCfg.numFilterChanels, 2)
-                filter_array = audioParams.data
-                # pass the filter data to the fir filter
-                num_filter_coeff = len(filter_array)
-                if num_filter_coeff > 0:
-                    hasMultiKernel = self.set_kernel(filter_array)
+                target_rate = self.current_rate
+                if target_rate is None:
+                    target_rate = 44100
+                hasMultiKernel = self.load_filter_for_rate(target_rate)
                 self.set_filter()
                 if self.entry is not None:
                     self.shell_player.play_entry(self.entry, source)
@@ -113,6 +132,7 @@ class DRCPlugin(GObject.Object, Peas.Activatable):
             self.player = self.shell_player.props.player
             self.fir_filter = Gst.ElementFactory.make('audiofirfilter',
                                                       'MyFIRFilter')
+            self.fir_filter.connect('rate-changed', self.rate_changed)
             # open filter files
             self.hasMultiKernel = self.updateFilter()
             # print( str(dir( self.shell.props)) )

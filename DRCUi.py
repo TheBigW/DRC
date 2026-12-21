@@ -16,7 +16,9 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>
 import os
 import datetime
+import math
 import subprocess
+from statistics import median
 
 import gi
 from gi.repository import Gtk
@@ -45,13 +47,21 @@ class DRCDlg:
             DependsWrapperImpl.find_plugin_file(self.parent, "DRCUI.glade"))
         self.dlg = self.uibuilder.get_object("DRCDlg")
         self.dlg.connect("close", self.on_close)
-        audioFileFilter = Gtk.FileFilter()
-        audioFileFilter.add_pattern("*.wav")
-        audioFileFilter.add_pattern("*.pcm")
-        audioFileFilter.add_pattern("*.raw")
         self.filechooserbtn = self.uibuilder.get_object(
             "drcfilterchooserbutton")
-        self.filechooserbtn.set_filter(audioFileFilter)
+        wavFileFilter = Gtk.FileFilter()
+        wavFileFilter.set_name("WAV files (*.wav)")
+        wavFileFilter.add_pattern("*.wav")
+        irsFileFilter = Gtk.FileFilter()
+        irsFileFilter.set_name("IRS files (*.irs)")
+        irsFileFilter.add_pattern("*.irs")
+        allFilesFilter = Gtk.FileFilter()
+        allFilesFilter.set_name("All files")
+        allFilesFilter.add_pattern("*")
+        self.filechooserbtn.add_filter(wavFileFilter)
+        self.filechooserbtn.add_filter(irsFileFilter)
+        self.filechooserbtn.add_filter(allFilesFilter)
+        self.filechooserbtn.set_filter(wavFileFilter)
         if os.path.isfile(aCfg.filterFile):
             self.filechooserbtn.set_filename(aCfg.filterFile)
         else:
@@ -255,9 +265,9 @@ class DRCDlg:
         aCfg.playHardwareIndex = self.alsaPlayHardwareCombo.get_active()
         aCfg.recHardwareIndex = self.alsaRecHardwareCombo.get_active()
         aCfg.recHardwareChannelIndex = self.comboInputChanel.get_active()
-        fileExt = os.path.splitext(aCfg.filterFile)[-1]
+        fileExt = os.path.splitext(aCfg.filterFile)[-1].lower()
         print(("ext = " + fileExt))
-        if fileExt != ".wav":
+        if fileExt not in (".wav", ".irs"):
             if self.channelSelDlg.run() == Gtk.ResponseType.OK:
                 aCfg.numFilterChanels = self.channelSelDlg.getNumChannels()
         aCfg.save()
@@ -416,6 +426,24 @@ class DRCDlg:
         dlg.run()
         dlg.destroy()
 
+    def showWarning(self, msg):
+        dlg = Gtk.MessageDialog(self.dlg, Gtk.DialogFlags.MODAL,
+                                Gtk.MessageType.WARNING,
+                                Gtk.ButtonsType.CLOSE, msg)
+        dlg.run()
+        dlg.destroy()
+
+    def confirmAverageAction(self, message, secondaryText, acceptLabel):
+        dlg = Gtk.MessageDialog(self.dlg, Gtk.DialogFlags.MODAL,
+                                Gtk.MessageType.WARNING,
+                                Gtk.ButtonsType.NONE, message)
+        dlg.format_secondary_text(secondaryText)
+        dlg.add_button(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL)
+        dlg.add_button(acceptLabel, Gtk.ResponseType.OK)
+        response = dlg.run()
+        dlg.destroy()
+        return response == Gtk.ResponseType.OK
+
     def getFilterResultsDir(self):
         cachedir = RB.user_cache_dir() + "/DRC"
         filterResultsDir = cachedir + "/DRCFilters"
@@ -427,44 +455,146 @@ class DRCDlg:
         return filterResultsDir
 
     def getSampleShift(self, distanceInCentimeter):
-        return int((1.2849 * distanceInCentimeter) + 0.5)
+        sampleShift = 1.2849 * distanceInCentimeter
+        if sampleShift >= 0:
+            return int(sampleShift + 0.5)
+        return int(sampleShift - 0.5)
 
-    def calculateAvgImpResponse(self, files):
+    def loadAverageInputParams(self, files):
+        if len(files) == 0:
+            raise RuntimeError("no impulse response files selected")
+
+        params = []
+        for fileInfo in files:
+            try:
+                params.append(DRCFileTool.LoadWaveFile(fileInfo.fileName))
+            except (OSError, RuntimeError, ValueError) as error:
+                raise RuntimeError(
+                    "could not read impulse response '%s': %s" %
+                    (fileInfo.fileName, error))
+
+        firstParams = params[0]
+        numChannels = firstParams.numChannels
+        sampleRate = firstParams.sampleRate
+        if numChannels == 0:
+            raise RuntimeError("impulse response file has no channels")
+
+        for fileIndex, fileParams in enumerate(params):
+            if fileParams.numChannels != numChannels:
+                raise RuntimeError(
+                    "all impulse response files must have the same number "
+                    "of channels")
+            if fileParams.sampleRate != sampleRate:
+                raise RuntimeError(
+                    "all impulse response files must have the same "
+                    "sample rate")
+            for channel in range(numChannels):
+                if len(fileParams.data[channel]) == 0:
+                    raise RuntimeError(
+                        "impulse response file %d has no samples in channel "
+                        "%d" % (fileIndex + 1, channel))
+        return params
+
+    def getAverageWeights(self, files):
+        weights = []
+        for fileInfo in files:
+            weight = float(fileInfo.weightingFactor)
+            if not math.isfinite(weight) or weight < 0:
+                raise RuntimeError(
+                    "weight factors must be finite and non-negative")
+            weights.append(weight)
+
+        weightSum = sum(weights)
+        if math.isclose(weightSum, 1.0, rel_tol=0.0, abs_tol=1e-6):
+            return weights
+        if weightSum <= 0:
+            raise RuntimeError(
+                "weight factors sum to %.6f; they must sum to 1.0" %
+                weightSum)
+
+        message = "Weight factors sum to %.6f instead of 1.0." % weightSum
+        secondaryText = (
+            "Normalize every weight by dividing it by %.6f? This changes "
+            "the averaging factors so that their sum is exactly 1.0." %
+            weightSum)
+        if not self.confirmAverageAction(
+                message, secondaryText, "Normalize weights"):
+            return None
+        return [weight / weightSum for weight in weights]
+
+    def getAverageImpulseLength(self, params):
+        responseLengths = sorted(set(
+            len(fileParams.data[channel])
+            for fileParams in params
+            for channel in range(fileParams.numChannels)))
+        avgImpulseLength = responseLengths[-1]
+        if len(responseLengths) == 1:
+            return avgImpulseLength
+
+        message = (
+            "Impulse responses have different lengths: %s samples." %
+            ", ".join(str(length) for length in responseLengths))
+        secondaryText = (
+            "Continue by zero-padding shorter responses to %d samples "
+            "at the end? This assumes that missing trailing samples "
+            "are silence." % avgImpulseLength)
+        if not self.confirmAverageAction(
+                message, secondaryText, "Pad shorter responses"):
+            return None
+        return avgImpulseLength
+
+    def getAlignmentOrigins(self, files, params):
+        numChannels = params[0].numChannels
+        origins = []
+        for channel in range(numChannels):
+            alignedPeaks = [
+                fileParams.absolutePeakPos[channel] +
+                self.getSampleShift(fileInfo.centerDistanceInCentimeter)
+                for fileInfo, fileParams in zip(files, params)
+            ]
+            origins.append(int(median(alignedPeaks) + 0.5))
+        return origins
+
+    def calculateAvgImpResponse(self, files, params, avgImpulseLength,
+                                weights):
         projectDir = os.path.dirname(os.path.abspath(files[0].fileName))
         impOutputFile = projectDir + "/impOutputFile"\
                 + datetime.datetime.now().strftime("%Y%m%d%H%M%S_") + "avg.wav"
-        firstFileParam = DRCFileTool.LoadWaveFile(files[0].fileName)
-        maxValueStartOffset = min(firstFileParam.maxSampleValuePos[0], 
-            int(len(firstFileParam.data[0]) / 2))
-        maxValueEndOffset = int(maxValueStartOffset)
-        avgImpulseLength = len(firstFileParam.data[0])
+        firstFileParam = params[0]
+        numChannels = firstFileParam.numChannels
+        alignmentOrigins = self.getAlignmentOrigins(files, params)
         #loop over all impulse responses for all chanels and
         #calculate average response
-        result = DRCFileTool.WaveParams()
+        result = DRCFileTool.WaveParams(numChannels)
+        result.sampleRate = firstFileParam.sampleRate
         avgData = []
-        for currFileInfo in files:
-            params = DRCFileTool.LoadWaveFile(currFileInfo.fileName)
-            result = DRCFileTool.WaveParams(params.numChannels)
-            for chanel in range(0, params.numChannels):
+        for fileIndex, currFileInfo in enumerate(files):
+            fileParams = params[fileIndex]
+            for chanel in range(0, fileParams.numChannels):
                 if len(avgData) <= chanel:
                     arr = [float(0.0)] * avgImpulseLength
                     avgData.append(arr)
-                impulseStart = params.maxSampleValuePos[chanel] - \
-                        maxValueStartOffset + self.getSampleShift(
-                            currFileInfo.centerDistanceInCentimeter)
-                print(("impulseStart:", impulseStart))
-                samplesUntilEnd = avgImpulseLength - impulseStart
-                for index in range(0, samplesUntilEnd):
-                    avgValue = float(params.data[chanel][
-                        impulseStart + index] *
-                            currFileInfo.weightingFactor)
-                    avgData[chanel][index] += avgValue
+                sourceStart = fileParams.absolutePeakPos[chanel] + \
+                        self.getSampleShift(
+                            currFileInfo.centerDistanceInCentimeter) - \
+                        alignmentOrigins[chanel]
+                print(("sourceStart:", sourceStart))
+                outputStart = max(0, -sourceStart)
+                outputEnd = min(
+                    avgImpulseLength,
+                    len(fileParams.data[chanel]) - sourceStart)
+                for outputIndex in range(outputStart, outputEnd):
+                    sourceIndex = sourceStart + outputIndex
+                    avgValue = float(fileParams.data[chanel][sourceIndex] *
+                            weights[fileIndex])
+                    avgData[chanel][outputIndex] += avgValue
                     #print(("avgData[chanel][index] : ",
-                    #    avgData[chanel][index],
-                    #    params.data[chanel][impulseStart + index]))
+                    #    avgData[chanel][outputIndex],
+                    #    params.data[chanel][sourceIndex]))
         #write the avg result to the result
         result.data = avgData
-        print(("numChans Avg :", params.numChannels, result.numChannels,
+        print(("numChans Avg :", firstFileParam.numChannels,
+            result.numChannels,
             impOutputFile))
         DRCFileTool.WriteWaveFile(result, impOutputFile)
         return impOutputFile
@@ -476,12 +606,25 @@ class DRCDlg:
         filterResultFile = self.getFilterResultsDir() + "/Filter" + str(
             drcMethod) + datetime.datetime.now().strftime(
             "%Y%m%d%H%M%S") + ".wav"
-        impRespFiles = self.impRespDlg.getImpRespFiles()
-        #get number of channels from impRespFiles and loop over
-        numChannels = DRCFileTool.getNumChannels(impRespFiles[0].fileName)
+        try:
+            impRespFiles = self.impRespDlg.getImpRespFiles()
+            params = self.loadAverageInputParams(impRespFiles)
+            weights = self.getAverageWeights(impRespFiles)
+        except (RuntimeError, ValueError, TypeError) as error:
+            self.showWarning(str(error))
+            return
+        if weights is None:
+            return
+
+        avgImpulseLength = self.getAverageImpulseLength(params)
+        if avgImpulseLength is None:
+            return
+
+        numChannels = params[0].numChannels
         #go through all impRespFiles, average them and pass the
         #result to the impRespFile
-        avgImpRespFile = self.calculateAvgImpResponse(impRespFiles)
+        avgImpRespFile = self.calculateAvgImpResponse(
+            impRespFiles, params, avgImpulseLength, weights)
         soxMergeCall = ["sox", "-M"]
         channelFilterFile = ""
         for currChannel in range(0, numChannels):

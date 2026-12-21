@@ -262,6 +262,8 @@ process_fft_##channels##_##width (GstAudioFXBaseFIRFilter * self, const g##ctype
   GstFFTF64Complex *current_channel_freq_reponse = frequency_response; \
   GstFFTF64Complex *fft_buffer = self->fft_buffer; \
   guint frequency_response_length = self->frequency_response_length; \
+  guint kernel_channel_offset = \
+      self->kernel_channels > 1 ? frequency_response_length : 0; \
   gdouble *buffer = self->buffer; \
   guint generated = 0; \
   gdouble re, im; \
@@ -314,7 +316,8 @@ process_fft_##channels##_##width (GstAudioFXBaseFIRFilter * self, const g##ctype
           buffer + real_buffer_length * j + kernel_length - 1, fft_buffer); \
       \
       /* Complex multiplication of input and filter spectrum */ \
-      current_channel_freq_reponse = frequency_response + ( j * frequency_response_length);  \
+      current_channel_freq_reponse = \
+          frequency_response + (j * kernel_channel_offset); \
       for (i = 0; i < frequency_response_length; i++) { \
 	re = fft_buffer[i].r; \
 	im = fft_buffer[i].i; \

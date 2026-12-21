@@ -18,6 +18,7 @@ import os
 import subprocess
 import struct
 import math
+import tempfile
 from array import array
 
 
@@ -28,19 +29,25 @@ class WaveParams:
         else:
             self.numChannels = numChannels
         self.DataOffset = 0
+        self.dataByteSize = None
         self.sampleByteSize = 4
+        self.sampleRate = 44100
         self.maxSampleValue = []
         self.minSampleValue = []
+        self.absolutePeakValue = []
         self.maxSampleValuePos = []
         self.minSampleValuePos = []
+        self.absolutePeakPos = []
         self.data = []
         for chanel in range(0, self.numChannels):
             dataArr = []
             self.data.append(dataArr)
             self.maxSampleValue.append(-1)
             self.minSampleValue.append(1)
+            self.absolutePeakValue.append(-1)
             self.maxSampleValuePos.append(-1)
             self.minSampleValuePos.append(-1)
+            self.absolutePeakPos.append(-1)
 
 
 # WavHeader.py
@@ -89,6 +96,7 @@ def PrintWavHeader(strWAVFile):
     # Locate & read data chunk
     chunksList = []
     dataChunkLocation = 0
+    dataChunkSize = 0
     fileIn.seek(0, 2)  # Seek to end of file
     inputFileSize = fileIn.tell()
     nextChunkLocation = 12  # skip the RIFF header
@@ -99,6 +107,7 @@ def PrintWavHeader(strWAVFile):
         if bufHeader[0:4].decode("utf-8") == "data":
             print(("data section found at : ", fileIn.tell()))
             dataChunkLocation = nextChunkLocation
+            dataChunkSize = struct.unpack('<L', bufHeader[4:8])[0]
         # endif
         nextChunkLocation += (8 + struct.unpack('<L', bufHeader[4:8])[0])
         chunksList.append(bufHeader[0:4])
@@ -126,7 +135,9 @@ def PrintWavHeader(strWAVFile):
     fileIn.close()
     params = WaveParams(int(stHeaderFields['NumChannels']))
     params.DataOffset = int(dataChunkLocation) + 8
+    params.dataByteSize = int(dataChunkSize)
     params.sampleByteSize = int(stHeaderFields['BitsPerSample'] / 8)
+    params.sampleRate = int(stHeaderFields['SampleRate'])
     return params
 
 
@@ -157,14 +168,29 @@ def dumpSoundDataToFile(data, filename, writeAsText=False):
 def LoadRawFile(filename, params):
     print(("LoadRawFile : ", filename, " numChanels : ", params.numChannels, "sampleByteSize", params.sampleByteSize))
     filterFile = open(filename, "rb")
+    if params.sampleByteSize == 4:
+        sampleFormat = 'f'
+    elif params.sampleByteSize == 8:
+        sampleFormat = 'd'
+    else:
+        raise RuntimeError(
+            "unsupported filter sample size: %d bytes" %
+            params.sampleByteSize)
 
     filterFile.seek(params.DataOffset)
-    readData = filterFile.read(params.sampleByteSize)
-    while len(readData) == params.sampleByteSize:
+    remainingBytes = params.dataByteSize
+    while remainingBytes is None or remainingBytes >= params.sampleByteSize:
         for chanel in range(0, params.numChannels):
+            if (remainingBytes is not None and
+                    remainingBytes < params.sampleByteSize):
+                params.data[chanel].append(0.0)
+                remainingBytes = 0
+                continue
+            if remainingBytes is not None:
+                remainingBytes -= params.sampleByteSize
+            readData = filterFile.read(params.sampleByteSize)
             if len(readData) == params.sampleByteSize:
-                floatSample = float(struct.unpack('f', readData)[0])
-                readData = filterFile.read(params.sampleByteSize)
+                floatSample = float(struct.unpack(sampleFormat, readData)[0])
                 #print ("floatSample : ", floatSample)
                 if math.isnan(floatSample):
                     print(("value is: ", floatSample, "resetting to 0"))
@@ -177,11 +203,17 @@ def LoadRawFile(filename, params):
                 if params.minSampleValue[chanel] > floatSample:
                     params.minSampleValue[chanel] = floatSample
                     params.minSampleValuePos[chanel] = len(params.data[chanel])
+                absoluteSample = abs(floatSample)
+                if params.absolutePeakValue[chanel] < absoluteSample:
+                    params.absolutePeakValue[chanel] = absoluteSample
+                    params.absolutePeakPos[chanel] = len(params.data[chanel])
                 params.data[chanel].append(floatSample)
             else:
                 print("buffer underrun for chanel : ", chanel, "at sample:", len(params.data[chanel]) )
                 print("addin 0 sample to compensate and keep length consistent across chanels")
                 params.data[chanel].append(0.0)
+                remainingBytes = 0
+    filterFile.close()
     # dump the filter to check
     if params.numChannels > 1:
         print(("loaded r/l: " + str(len(params.data[0])) + "/" +
@@ -201,7 +233,9 @@ def WriteWaveFile(params, outFileName):
     #poor mans way to write a wave file - we write 2 temporary pcm files
     #and convert to wav using sox :)
     commandLine = ['sox', '-M']
-    pcmParams = ['-traw', '-c1', '-r41100', '-efloat', '-b32']
+    pcmParams = [
+        '-traw', '-c1', '-r' + str(params.sampleRate),
+        '-efloat', '-b32']
     #TODO : do properly once prototype works
     for chanel in range(0, params.numChannels):
         strFileName = "/tmp/channel_" + str(chanel) + ".pcm"
@@ -212,7 +246,7 @@ def WriteWaveFile(params, outFileName):
     if params.numChannels > 1:
         commandLine.extend(['-twav'])
     else:
-        commandLine = ['sox', '-traw', '-c1', '-r41100',
+        commandLine = ['sox', '-traw', '-c1', '-r' + str(params.sampleRate),
             '-efloat', '-b32']
         commandLine.append(strFileName)
         commandLine.extend(['-twav'])
@@ -222,25 +256,61 @@ def WriteWaveFile(params, outFileName):
         subprocess.PIPE)
     (out, err) = p.communicate()
     print(("output from sox conversion : " + str(out) + " error : " + str(err)))
+    if p.returncode != 0:
+        errorMessage = err.decode('utf-8', errors='replace').strip()
+        raise RuntimeError(
+            "could not create WAV file '%s': %s" %
+            (outFileName, errorMessage or "sox conversion failed"))
+    if not os.path.isfile(outFileName):
+        raise RuntimeError(
+            "could not create WAV file '%s': output file is missing" %
+            outFileName)
 
 
-def LoadWaveFile(filename):
-    #we have some trouble with or very limited wavefile handling
-    #as we can load sox creaed wave files we use sox to make sure that we have a format we can handle
-    strTmpWaveFileName = '/tmp/tmpWaveFile.wav'
-    commandLine = ['sox']
-    commandLine.append(filename)
-    commandLine.extend(['-twav', '-r 44100'])
-    commandLine.append( strTmpWaveFileName )
-    print(("executing sox to create tmp wave file for loading: " + str(commandLine)))
-    p = subprocess.Popen(commandLine, 0, None, None, subprocess.PIPE,
-        subprocess.PIPE)
-    (out, err) = p.communicate()
-    print(("output from sox conversion : " + str(out) + " error : " + str(err)))
-    params = PrintWavHeader(strTmpWaveFileName)
-    print(("LoadWaveFile: numChannels : ", params.numChannels))
-    params = LoadRawFile(strTmpWaveFileName, params)
-    return params
+def LoadWaveFile(filename, target_rate=44100):
+    sourceParams = PrintWavHeader(filename)
+    if sourceParams.sampleRate == target_rate:
+        return LoadRawFile(filename, sourceParams)
+
+    sourceParams = LoadRawFile(filename, sourceParams)
+    rawInput = tempfile.NamedTemporaryFile(suffix='.raw', delete=False)
+    strRawInputFileName = rawInput.name
+    rawInput.close()
+    rawOutput = tempfile.NamedTemporaryFile(suffix='.raw', delete=False)
+    strRawOutputFileName = rawOutput.name
+    rawOutput.close()
+
+    try:
+        with open(strRawInputFileName, 'wb') as rawInputFile:
+            for sampleIndex in range(0, len(sourceParams.data[0])):
+                for channel in range(0, sourceParams.numChannels):
+                    rawInputFile.write(struct.pack(
+                        '<f', sourceParams.data[channel][sampleIndex]))
+
+        commandLine = [
+            'sox', '-t', 'raw', '-r', str(sourceParams.sampleRate),
+            '-e', 'floating-point', '-b', '32', '-c',
+            str(sourceParams.numChannels), strRawInputFileName,
+            '-t', 'raw', '-r', str(target_rate),
+            '-e', 'floating-point', '-b', '32', '-c',
+            str(sourceParams.numChannels), strRawOutputFileName]
+        print(("executing sox to resample raw filter: " +
+            str(commandLine)))
+        p = subprocess.Popen(commandLine, 0, None, None,
+            subprocess.PIPE, subprocess.PIPE)
+        (out, err) = p.communicate()
+        if p.returncode != 0:
+            raise RuntimeError(
+                "could not resample filter from %d Hz to %d Hz: %s" %
+                (sourceParams.sampleRate, target_rate,
+                 err.decode('utf-8', errors='replace')))
+
+        params = WaveParams(sourceParams.numChannels)
+        params.sampleRate = target_rate
+        return LoadRawFile(strRawOutputFileName, params)
+    finally:
+        os.unlink(strRawInputFileName)
+        os.unlink(strRawOutputFileName)
 
 
 def fillTestFilter(filter_kernel):
@@ -254,22 +324,46 @@ def fillTestFilter(filter_kernel):
     return filter_array
 
 
-def LoadAudioFile(filename, numChannels):
+def LoadAudioFile(filename, numChannels, target_rate=44100):
     # return fillTestFilter( [0.25, 0.23, 0.15, 0.06, 0, -0.06, -0.06,
     # -0.02, 0.0, 0.01, 0.01, 0] ) + fillTestFilter([0.25, 0.06, 0, -0.06,
     # -0.06, -0.02, 0, 0.01, 0.01, 0.0, 0.0, 0.0])
     print(("LoadAudioFile: ", filename, " numChanels : ", numChannels))
     if filename != '':
-        fileExt = os.path.splitext(filename)[-1]
+        fileExt = os.path.splitext(filename)[-1].lower()
         print("ext = " + fileExt)
-        if fileExt == ".wav":
-            return LoadWaveFile(filename)
+        if fileExt in (".wav", ".irs"):
+            return LoadWaveFile(filename, target_rate)
         params = WaveParams(numChannels)
+        if target_rate != params.sampleRate:
+            tmpFile = tempfile.NamedTemporaryFile(suffix='.pcm', delete=False)
+            tmpFilename = tmpFile.name
+            tmpFile.close()
+            commandLine = [
+                'sox', '-t', 'raw', '-r', str(params.sampleRate),
+                '-e', 'floating-point', '-b', '32', '-c', str(numChannels),
+                filename, '-t', 'raw', '-r', str(target_rate),
+                '-e', 'floating-point', '-b', '32', '-c', str(numChannels),
+                tmpFilename]
+            try:
+                p = subprocess.Popen(commandLine, 0, None, None,
+                    subprocess.PIPE, subprocess.PIPE)
+                (out, err) = p.communicate()
+                if p.returncode != 0:
+                    raise RuntimeError(
+                        "could not resample raw filter: %s" %
+                        err.decode('utf-8', errors='replace'))
+                params = WaveParams(numChannels)
+                params.sampleRate = target_rate
+                return LoadRawFile(tmpFilename, params)
+            finally:
+                os.unlink(tmpFilename)
         return LoadRawFile(filename, params)
 
 
-def LoadAudioFileStereoChannels(filename, numChannels, numChannelsToLoad):
-    data = LoadAudioFile(filename, numChannels)
+def LoadAudioFileStereoChannels(filename, numChannels, numChannelsToLoad,
+                                 target_rate=44100):
+    data = LoadAudioFile(filename, numChannels, target_rate)
     if data.numChannels > 2:
         #TODO extract first 2 channels and re-package
         print(("work in progress ... "))
