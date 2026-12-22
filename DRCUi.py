@@ -97,6 +97,7 @@ class DRCDlg:
         self.comboInputChanel.connect("changed", self.on_InputChanelChanged)
 
         calcDRCBtn = self.uibuilder.get_object("buttonCalculateFilter")
+        self.calculateFilterButton = calcDRCBtn
         calcDRCBtn.connect("clicked", self.on_calculateDRC)
 
         slider = self.uibuilder.get_object("scaleSweepAmplitude")
@@ -149,15 +150,21 @@ class DRCDlg:
         self.comboboxFIRFilterMode.connect("changed",
             self.on_FIRFilterModeChanged)
 
-        self.uibuilder.get_object("buttonTargetCurve").connect("clicked",
-            self.on_EditTargetCurve)
+        self.targetCurveButton = self.uibuilder.get_object(
+            "buttonTargetCurve")
+        self.targetCurveButton.connect("clicked", self.on_EditTargetCurve)
+        self.updateMeasurementDependentButtons()
 
     def __init__(self, parent):
         self.parent = parent
 
     def on_EditTargetCurve(self, button):
+        if not self.impRespDlg.getImpRespFiles():
+            return
         impRespFile = self.impRespDlg.getImpRespFiles()[0].fileName
         self.targetCurveDlg.setImpRespFile(impRespFile)
+        self.targetCurveDlg.setFilterFile(
+            self.filechooserbtn.get_filename())
         self.targetCurveDlg.run()
 
     def startInputVolumeUpdate(self, channel=None):
@@ -169,6 +176,16 @@ class DRCDlg:
 
     def on_setImpRespFiles(self, button):
         self.impRespDlg.run()
+        self.updateMeasurementDependentButtons()
+
+    def updateMeasurementDependentButtons(self):
+        measurementLoaded = bool(self.impRespDlg.getImpRespFiles())
+        tooltip = None
+        if not measurementLoaded:
+            tooltip = "Load a measurement / impulse response first"
+        for button in (self.calculateFilterButton, self.targetCurveButton):
+            button.set_sensitive(measurementLoaded)
+            button.set_tooltip_text(tooltip)
 
     def on_InputChanelChanged(self, combo):
         self.startInputVolumeUpdate(combo.get_active_text())
@@ -366,6 +383,7 @@ class DRCDlg:
                 break
         self.impRespDlg.removeAll()
         self.impRespDlg.setFiles(acquiredImpResFiles)
+        self.updateMeasurementDependentButtons()
         self.notebook.next_page()
 
     def changeCfgParamDRC(self, bufferStr, changeArray):
@@ -430,8 +448,36 @@ class DRCDlg:
         dlg = Gtk.MessageDialog(self.dlg, Gtk.DialogFlags.MODAL,
                                 Gtk.MessageType.WARNING,
                                 Gtk.ButtonsType.CLOSE, msg)
+        self.makeDialogTextSelectable(dlg)
         dlg.run()
         dlg.destroy()
+
+    def makeDialogTextSelectable(self, dlg):
+        messageArea = dlg.get_message_area()
+        for child in messageArea.get_children():
+            if hasattr(child, "set_selectable"):
+                child.set_selectable(True)
+                child.set_can_focus(True)
+
+    def runFilterProcess(self, command, description):
+        process = subprocess.Popen(
+            command, 0, None, None, subprocess.PIPE, subprocess.PIPE)
+        out, err = process.communicate()
+        if process.returncode != 0:
+            errorText = err.decode("utf-8", errors="replace").strip()
+            outputText = out.decode("utf-8", errors="replace").strip()
+            if errorText and outputText:
+                errorText = outputText + "\n" + errorText
+            elif outputText:
+                errorText = outputText
+            message = "{} failed with exit code {}".format(
+                description, process.returncode)
+            if errorText:
+                message += ": " + errorText
+            self.showWarning(message)
+            return False
+        print(("output from {}: {}".format(description, out)))
+        return True
 
     def confirmAverageAction(self, message, secondaryText, acceptLabel):
         dlg = Gtk.MessageDialog(self.dlg, Gtk.DialogFlags.MODAL,
@@ -601,6 +647,7 @@ class DRCDlg:
 
     def on_calculateDRC(self, param):
         drcMethod = self.comboDRC.get_active_text()
+        self.warnIfMicCalibrationMissing(drcMethod)
         drcScript = [DependsWrapperImpl.find_plugin_file(self.parent, "calcFilterDRC")]
         pluginPath = os.path.dirname(os.path.abspath(drcScript[0]))
         filterResultFile = self.getFilterResultsDir() + "/Filter" + str(
@@ -658,18 +705,26 @@ class DRCDlg:
                 if self.porcCfgDlg.getMixedPhaseEnabled():
                     drcScript.append("--mixed")
             print(("drc command line: " + str(drcScript)))
-            p = subprocess.Popen(drcScript, 0, None, None, subprocess.PIPE,
-                                 subprocess.PIPE)
-            (out, err) = p.communicate()
-            print(("output from filter calculate script : " + str(out)))
+            if not self.runFilterProcess(
+                    drcScript, "filter calculation"):
+                return
         #use sox to merge all results to one filter file
         soxMergeCall.append(filterResultFile)
-        p = subprocess.Popen(soxMergeCall, 0, None, None, subprocess.PIPE,
-            subprocess.PIPE)
-        print(("output from sox filter merge : " + str(out)))
+        if not self.runFilterProcess(soxMergeCall, "Sox filter merge"):
+            return
         self.filechooserbtn.set_filename(filterResultFile)
         self.set_filter()
         self.notebook.next_page()
+
+    def warnIfMicCalibrationMissing(self, drcMethod):
+        if drcMethod != "DRC":
+            return
+        if self.drcCfgDlg.getMicCalibrationFile():
+            return
+        self.showWarning(
+            "Microphone calibration is highly recommended but optional. "
+            "No microphone calibration file is specified; correction "
+            "calculation will continue without one.")
 
     def on_close(self, shell):
         print("closing ui")
@@ -683,10 +738,10 @@ class DRCDlg:
         self.startInputVolumeUpdate()
         if shell is None:
             self.dlg.run()
+            self.inputVolumeUpdate.stop()
         else:
             self.dlg.show_all()
             self.dlg.present()
-        self.inputVolumeUpdate.stop()
         print("done showing UI")
 
     def on_destroy(self, widget, data):

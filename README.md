@@ -1,92 +1,288 @@
-DRC
-============
+# DRC
 
-A rhythmbox plugin for digital room correction.
+A Rhythmbox plugin for digital room correction.
 
-As the room in which audio systems play influences the sound quite a bit the performasnce of speaker systems is usually degraded. Fortunately there are mechanisms that compensate for that: DRC (Digital Room Correction). It works in a way that a defined signal (log sweep) is played and its response is messured. From this the impulse response can be calculated to correct the influence of the room.
-For a more advanced explanation google e.g. for the DRC tool documentation( "DRC: Digital Room Correction docu" ).
+DRC measures the response of a loudspeaker/room system, calculates a correction
+filter, and applies that filter to audio played by Rhythmbox. The plugin can
+also use an existing impulse response or filter created by another tool.
 
-It can handle 32bit float mono filters as e.g. produced by PORC (search PORC on github) or DRCDesigner (also on github) and allows for one measuring/filter creation as well. Once the filter (from the plugin or external tools) is produced it can be loaded with this plugin to alow for music correction during play.
+The usual workflow has three independent stages:
 
-There are 3 steps in the process of DRC which can be executed independently. If no other tools are used (e.g. DRCDesigner, Room EQ Wizard, Dirac, Accurate) the complete steps from measurment, filter calculation and fillter usage can be done by this plugin.
-In case of strating from scratch just exectute all 3 stages of the procedure. Each step produces the output of the next step.
+1. Measure or load an impulse response.
+2. Configure a target curve and calculate a filter.
+3. Load the filter and apply it to playback.
 
-<h3>1) measure room response</h3>
+The plugin supports DRC and PORC filter calculation, mono and multi-channel
+measurements, multiple measurements averaged together, and a standalone
+Python UI.
 
-measuring plays a configurable sine sweep and measures its room response. For that purpose calibrated measurment equipment is needed. For DRC measurements it is recomended to have the microphone directed towards the speakers with its front centered at the usual listening position (middle of the head). I use a calibrated Behringer ECM8000 and a Focusrite 2i2 USB audio interface. The recording device needs to suport recording in the 32bit float format (S32_LE). All other devices will be shown but the measure-button will stay disabled. In case you already have a recorded Impulse response just proceed with step 2 (calculating your filter).
-You need to select the proper input/output device and for input the correct channel where your microphone is connected. The recorded signal is monitored for quality and a dialog is shown with the evaluation results after measurement.
+## Using the plugin
 
-output: impulse response file which can be loaded to the filter correction
+### 1. Measure or load an impulse response
 
-<h4>Caution:</h4>
+Open the plugin's **Measure** page and select the playback device, recording
+device, input channel, sample rate, and sweep duration. The sweep level can be
+adjusted with the amplitude slider.
 
-It is advisable to start sweep play with lower volumes to not damage the equipment or you ears! The volume can be slowly turned up until a maximum is reached that does not make the furniture in your room vibrate as this will also cause artefacts.
+The measurement process:
 
-Generally the longer and the louder the measurmenet is done the better the results (signal to noise ratio). Usually a 20s sweep gives good results already.
+- Plays a logarithmic sine sweep.
+- Records the response.
+- Calculates an impulse response.
+- Opens a measurement-quality dialog.
 
-<h3>2) calculate the needed filter to correct room response </h3>
+The quality dialog shows the generated sweep, recorded sweep, and impulse
+response sample ranges. It warns when the recorded peak-to-peak level is too
+low. The recorded sweep can also be opened in Audacity for a visual check.
 
-Calculating the filter depends on installed tools. Supported at the moment are PORC and DRC. Any way of created impulse response audio file can be used: either created by previous measurement step or by a another external tool.
+The quality dialog has three outcomes:
 
-output: a 32 bit audio file containing the filter than can be loaded for the room correction
+- **Reject**: discard the measurement and repeat it.
+- **Proceed**: keep the measurement and continue with another one.
+- **Done**: keep the measurement and finish the measurement sequence.
 
-<h3>3) apply the filter to the played music</h3>
+This supports iterative measurement sessions as well as averaging several
+accepted measurements.
 
-load filter and enjoy :) --> no further dependencies
+Use **Load impulse response** when an impulse response already exists. Existing
+files can be selected through the impulse-response dialog. Impulse responses
+and filters from external tools can be used as long as they have compatible
+WAV/IRS data and sample rates.
 
-for installation just copy all files to ${HOME}/.local/share/rhythmbox/plugins/DRC or copy the complete package to any folder and install as super user with "make install".
+The **calculate filter** and **Target Curve Settings** buttons remain disabled
+until at least one impulse response is loaded. Their tooltip explains this
+requirement.
 
-<h4>Limitations</h4>
+#### Separate channels
 
-only fraction of DRC configurable capabilities is there, but files are available for edit in the plugin folder (for DRC adapt erb44100.drc)
-		
-<h3>Dependencies</h3>
-genarly depends on python3-lxml for configuration support (needed to load the module). It is recommended to install audacity for direct evaluation of the recorded signal.
-<h4>For measurment funtionality</h4>
+The measurement page can measure separate channels and specify the number of
+channels. This is useful for stereo and multi-channel systems. A separate
+impulse response is produced for each channel.
 
-depends on packages: sox, alsa-utils (uses aplay, arecord)
-for installation on Ubuntu: sudo apt-get install alsa-utils sox
-    
-<h4>Filter creation functionality</h4>
+#### Averaging multiple measurements
 
-	DRC :  depends on packages: sox, drc : sudo apt-get install sox drc
-	PORC : depends on packages: sox, porc
-	       for porc: sudo apt-get install python-numpy, python-scipy, python-matplotlib
-            PORC can be found on github. To use it just download the complet package an get it running by installing all dependencies (mostly python libs). The plugin expects porc to be installed in
-            the plugin folder under a separate folder (./porc/porc.py).
+The impulse-response dialog accepts multiple files. Each file has a weighting
+factor and optional center-distance value. The plugin aligns the impulse
+responses, applies the configured weights, and creates an averaged impulse
+response for filter calculation.
 
-for those with some courage to try some new functionality: DRC supports multi channel correction, meaning a separate measure/filter per audio channel. To support this gstreamer plugins-good need to be patched as long as this change gets not a part of the gstreamer-plugins-good (see gst-plugins-good-patch folder) - I use it this way myself on Ubuntu 14.04/15.04.
+A useful measurement set is one central listening-position measurement plus
+several measurements near that position. The central measurement normally
+receives the largest weight. The averaging dialog shows the alignment and
+weighting information before it creates the averaged file.
 
-<h4>experimenal functions and further development</h4>
-There are 2 experimental functions which only work to a limited extend: brutefir support and iterative measurements. Both shall be understood as an outlook and are not fully supported yet. brutefir support at least creates a split of the current filter suitable for brutefir use directly in the home directory. Brutefir is a good way to achieve system wide DRC while the rhythmbox related application is limited just to RB. It works and I also ahve it in use on the PI and my PC, but brutefir setup needs still some manual steps (setup alsa-loop etc..)
-<h3>averaged multi-measurements</h3>
-Usually one good measurement approved by the QA - Dialog is sufficient to calculate a good correction filter (easiest default). It is possible to perform multiple measurements even across multiple positions and average the result. This can even be used to achieve a higher weight of the direct sounds vs the reflected sound. A good approach is to have one central measurement at the  listening position and multiple (up to 5) in 10 centimeter distance on the axis centered towards the speakers. The weight of the measurements shall be adapted according to the distance (central listening position measurement with the heighest weighting factor).
+### 2. Configure the target curve
 
-<h4>general notes on room accoustics</h4>
-Even though DRC is a great tool to help with room accoustical problems it can't do miracles. It is recommended to do proper accoustical treatment for early reflections. All room correction only measures the sound getting toi the mic and cannot distinguish direct and reflected sound. For good stereo imaging it shall be evaluated to minimize early reflections. Accoustical treatment helps only in higher frequencies or at least is great effort (absorbers with huge volume) for deeper frequencies.
+Select **Target Curve Settings** after loading an impulse response.
 
-<h3>Bass in small rooms</h3>
-Especially the bass response below 80Hz is critical as it is almost impossible to counter act with accoustical treatment. Speaker placement and/or usage of 2/4 subwoofers can help to minimize such problems. If needed I could (and will) describe in more detail how I achieved that in my listening room.
+The target curve editor provides:
 
-<h4>usage on the raspberry PI</h4>
-Rhythmbox and room correction work on the raspberry PI! It can be insatlled on raspbian and the gstreamer as well as the brutefir FIR filtering works stable with no too significant CPU-load drain. Measuring on the PI works flawless. The PI only has issues with multi-channel USB soundcards.
+- Channel selection: one channel or all channels.
+- Smoothing: no smoothing, 1/12, 1/6, 1/3, 1/2, or 1 octave.
+- Add/remove target curve bands.
+- A measured-response plot.
+- A save button for the target curve file.
 
-<h4>Known issues</h4>
-<p>1) After measuring and filter calculation the filter can be directly applied. On some distributions this can cause audible issues and does not work. This can be worked around by just restarting rhythmbox.</p>
-<p>2) for some reasons RB is not able to play continously once the FIR filter is set. A workaround got introduced that resets each track once started. That causes small gaps which are audible once continous tracks with gapless transition are played. Working on it :). One immediate fix is to jus use the brutefir convolution approach</p>
+The target curve is an offset in dB relative to the measured response. It is
+not an absolute output level. The editor therefore estimates a useful visual
+level:
 
-<h4>usage for home cinema measurements</h4>
-The plugin now supports 5.1 maeasurements! See TODO for some limitations. 
+- Without test convolution, it uses the average measured level from 100 Hz to
+  10 kHz, avoiding the steep low/high cutoff regions.
+- With test convolution, it uses the highest audible level of the convolved
+  response.
 
-<h4>usage as standalone python application</h4>
-A standalone mode without rhythmbox can be used by starting
+The vertical plot range is adaptive. Its maximum is the measured-response peak
+plus 5 dB of headroom, while keeping a 60 dB display range.
 
+#### Test convolution
+
+If a filter file is already selected, **Test convolution** convolves the loaded
+impulse response with that filter and displays the result.
+
+- The original measured response uses the normal channel colors.
+- The test-convolution result uses darker channel colors and a dashed line.
+- The target curve is aligned to the convolved result after test convolution.
+
+Test convolution is a preview only. It does not replace or modify the selected
+filter.
+
+### 3. Calculate a filter
+
+Select **calculate filter** after loading an impulse response. The plugin
+supports:
+
+- **DRC**: uses the `drc` command and the configured DRC settings.
+- **PORC**: uses `porc.py` and its optional settings.
+
+The DRC configuration dialog controls the DRC base configuration, microphone
+calibration, and normalization method. The PORC configuration dialog controls
+PORC-specific options, including mixed-phase operation.
+
+The generated filter is written to the filter-results directory and selected in
+the filter chooser. Filter calculation and filter-merging failures are shown
+as warnings with the command's output.
+
+### 4. Apply the filter
+
+Use the filter chooser to load a WAV or IRS filter file. The plugin can apply
+the filter in one of the available FIR modes:
+
+- **GStreamer FIR**: applies the filter to Rhythmbox playback.
+- **BruteFIR**: generates a BruteFIR configuration/filter split for system-wide
+  use.
+- **Disabled**: does not apply room correction.
+
+The selected filter mode and filter file are saved in the plugin configuration.
+
+## Home-cinema and multi-channel use
+
+The plugin can measure and correct multiple channels, including 5.1 layouts.
+The measurement path uses digital/multichannel output; analog multi-channel
+interfaces are not fully supported.
+
+For DRC filter creation, the LFE channel may require special treatment. The
+BruteFIR setup can disable LFE correction when the generated result is not
+usable.
+
+## Standalone mode
+
+The UI can be started without Rhythmbox:
+
+```sh
 python3 DRCStandalone.py
+```
 
-<h4>TODO</h4>
-<p>- better documentation</p>
-<p>- 5.1 drc filter creation seems not yet to produce good result for the LFE channel, even with adapted target curve (for now just disabled correction for the LFE in the brutefir config)</p>
-<p>- 5.1 measurement only supports digital output as AC3. TODO: also offer option for multichannel analog interfaces</p>
-<p>- read device capabilities rather from /proc/asound than using aplay/arecord</p>
+The standalone mode uses the same UI and filter workflow, but it does not
+provide Rhythmbox playback integration.
 
-Thanks to all the great guys doing amazing SW stuff in the web! This tool is just trying to put it together in an easy usable way.
+## Installation
+
+For a user-local Rhythmbox plugin:
+
+```sh
+mkdir -p ~/.local/share/rhythmbox/plugins
+cp -a . ~/.local/share/rhythmbox/plugins/DRC
+```
+
+Alternatively, install system-wide with:
+
+```sh
+sudo make install
+```
+
+Then enable **DRC** in Rhythmbox's plugin settings.
+
+## Dependencies
+
+### General
+
+- Python 3
+- `python3-lxml`
+- GTK 3 Python bindings (`gi`)
+- Rhythmbox plugin support
+
+### Measurement
+
+- `sox`
+- `alsa-utils` (`aplay` and `arecord`)
+- A recording device that supports 32-bit float capture
+
+On Ubuntu/Debian:
+
+```sh
+sudo apt-get install python3-lxml alsa-utils sox
+```
+
+Audacity is optional but useful for inspecting the recorded sweep.
+
+### DRC filter creation
+
+- `sox`
+- The `drc` executable
+
+```sh
+sudo apt-get install sox drc
+```
+
+### PORC filter creation
+
+- `sox`
+- PORC and its Python dependencies
+
+The plugin expects PORC at:
+
+```text
+porc/porc.py
+```
+
+PORC normally requires NumPy, SciPy, and Matplotlib.
+
+## Measurement and room-acoustics notes
+
+- A calibrated microphone is recommended for repeatable measurements.
+- The microphone should point toward the speakers and be positioned at the
+  normal listening position.
+- Start with a low playback level and increase it only until the room and
+  equipment are not being overdriven.
+- A longer, louder measurement generally has a better signal-to-noise ratio,
+  but excessive level can cause distortion or furniture vibration.
+- A 20-second sweep is a useful starting point.
+- Point the microphone toward the speakers, with the microphone capsule at the
+  usual listening position.
+- Room correction cannot separate direct sound from reflections. Acoustic
+  treatment is still useful for early reflections and for improving stereo
+  imaging.
+- Bass below approximately 80 Hz is particularly difficult to correct with a
+  filter. Speaker/subwoofer placement and multiple subwoofers can be more
+  effective.
+
+## Limitations and known issues
+
+- DRC filter creation exposes only a subset of DRC's configuration options.
+- Multi-channel correction requires compatible GStreamer FIR support. The
+  repository includes patches for supported GStreamer versions.
+- The LFE channel may not produce a good DRC correction. The BruteFIR setup can
+  disable LFE correction when needed.
+- Multi-channel analog-output measurement is not fully supported; the current
+  measurement path focuses on digital/multichannel output.
+- After applying a filter, some distributions may require restarting
+  Rhythmbox.
+- Continuous gapless playback may have small interruptions because the plugin
+  resets the filter at track boundaries.
+- BruteFIR setup may require additional manual ALSA-loop configuration.
+
+## Raspberry Pi
+
+Rhythmbox and room correction can run on Raspberry Pi. GStreamer FIR and
+BruteFIR filtering are usable, although multi-channel USB sound cards can be
+more difficult to configure. Measurement itself works on the Pi, but the
+availability of ALSA devices and supported sample formats still depends on the
+specific hardware.
+
+## Target curve file format
+
+Target curve files contain one frequency/amplitude pair per line:
+
+```text
+0.00 -100.00
+100.00 -2.00
+1000.00 0.00
+22050.00 -100.00
+```
+
+The editor writes the target curve as a sorted list. The first point is normally
+at 0 Hz and the final point at the Nyquist frequency, with extreme amplitudes
+used as cutoff markers.
+
+## Development and tests
+
+Run the test suite with:
+
+```sh
+make test
+```
+
+The tests cover response calculation, smoothing, convolution, target-curve
+level estimation, channel selection, averaging, measurement quality, and
+measurement-dependent button state.

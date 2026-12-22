@@ -149,7 +149,7 @@ else
 fi
 
 $ECHO "recorded sweep conversion"
-$SOX $REC_WAV_NAME -t raw -r $RATE -e float -b 32 -c 1 $REC_PCM_NAME remix 1 0
+$SOX $REC_WAV_NAME -t raw -r $RATE -e float -b 32 -c 1 $REC_PCM_NAME remix $REC_CHANNEL 0
 
 IMP_FILE_PCM="${TMP}/measured_impulse${CURRENT_CHANNEL}.pcm"
 

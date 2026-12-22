@@ -19,6 +19,8 @@ class MeasureQARetVal(Enum):
 
 class MeasureQADlg():
 
+    MINIMUM_RECORDED_PEAK_TO_PEAK = 0.1
+
     def __init__(self, parent, genSweepFile, measSweepFile,
                  sweep_level):
         self.uibuilder = Gtk.Builder()
@@ -36,6 +38,11 @@ class MeasureQADlg():
         self.genSweepFile = genSweepFile
         self.measSweepFile = measSweepFile
 
+    @classmethod
+    def isRecordedSweepGood(cls, minSampleValue, maxSampleValue):
+        peakToPeak = maxSampleValue - minSampleValue
+        return peakToPeak >= cls.MINIMUM_RECORDED_PEAK_TO_PEAK
+
     def evalData(self):
         audioParams = DRCFileTool.LoadAudioFile(self.genSweepFile, 1)
         self.setEvalData(audioParams, "labelInputSweepData")
@@ -47,9 +54,15 @@ class MeasureQADlg():
         # TODO: add evaluation
         label = self.uibuilder.get_object("labelRecomendationResult")
         result = "check values : recorded results seem to be fine to proceed"
-        if (minMaxRec[1] - minMaxRec[0]) < 0.1:
+        statusLabel = self.uibuilder.get_object("labelMeasQAStatus")
+        if not self.isRecordedSweepGood(minMaxRec[0], minMaxRec[1]):
             result = "check values : recorded volume seems to be quite low: " \
                      "check proper input device or adjust gain"
+            statusLabel.set_markup(
+                '<span foreground="#cc0000"><b>Bad quality</b></span>')
+        else:
+            statusLabel.set_markup(
+                '<span foreground="#008000"><b>Ok quality</b></span>')
         label.set_text(result)
 
     def on_viewRecSweep(self, param):

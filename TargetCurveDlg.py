@@ -55,6 +55,7 @@ class TargetCurveDlg():
         self.uibuilder.get_object("buttonEditTargetCurve").connect("clicked",
                                                 self.on_editTargetCurve)
         self.impRespFile = None
+        self.filterFile = None
         self.defaultTargetCurveFile = "/usr/share/drc/target/44.1 kHz/flat-44.1.txt"
         self.channelControls = []
 
@@ -69,6 +70,9 @@ class TargetCurveDlg():
             newChannelControls = TargetCurveLine(self.elementGrid,
                 self.defaultTargetCurveFile, currChannel, numChannels)
             self.channelControls.append(newChannelControls)
+
+    def setFilterFile(self, filterFile):
+        self.filterFile = filterFile
 
     def removeAll(self):
         for control in self.channelControls:
@@ -91,5 +95,6 @@ class TargetCurveDlg():
 
     def on_editTargetCurve(self, widget):
         editDlg = EQControl(self.getTargetCurveFileName(0),
-                            self.parent, self.impRespFile, 0)
+                            self.parent, self.impRespFile, 0,
+                            filterFile=self.filterFile)
         editDlg.run()
